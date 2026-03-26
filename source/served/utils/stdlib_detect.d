@@ -1,6 +1,6 @@
 module served.utils.stdlib_detect;
 
-import std.algorithm : countUntil, splitter, startsWith;
+import std.algorithm : countUntil, sort, splitter, startsWith;
 import std.array : appender, replace;
 import std.ascii : isWhite;
 import std.conv : to;
@@ -167,7 +167,46 @@ bool detectLDCStdlibPaths(string cwd, out string[] ret, string ldcPath = null)
 
 	static bool tryPath(R)(R path, lazy scope const(char)[] pathDir, out string[] ret)
 	{
-		return fs.exists(path) && parseLdcConfImports(path.to!string, pathDir, ret);
+		return fs.exists(path) && fs.isFile(path) && parseLdcConfImports(path.to!string, pathDir, ret);
+	}
+
+	/* Handle split config directories (e.g. /opt/homebrew/etc/ldc2.conf/)
+	 * where multiple numbered .conf files replace a single ldc2.conf file.
+	 * Files are read in sorted order so that the numeric prefixes (00-, 30-, 50-, ...)
+	 * are respected. */
+	static bool tryConfDir(R)(R path, lazy scope const(char)[] pathDir, out string[] ret)
+	{
+		if (!fs.exists(path) || !fs.isDir(path))
+			return false;
+
+		trace("ldc2 config path is a directory, reading split config files from ", path);
+
+		auto confFiles = appender!(string[]);
+		foreach (entry; fs.dirEntries(path.to!string, "*.conf", fs.SpanMode.shallow))
+		{
+			if (fs.isFile(entry.name))
+				confFiles ~= entry.name;
+		}
+
+		confFiles.data.sort();
+
+		foreach (confFile; confFiles.data)
+		{
+			string[] filePaths;
+			if (parseLdcConfImports(confFile, pathDir, filePaths))
+			{
+				ret ~= filePaths;
+			}
+		}
+
+		if (ret.length > 0)
+		{
+			trace("found stdlib paths in split ldc2 config directory: ", ret);
+			return true;
+		}
+
+		warning("ldc2 config directory ", path, " contained no import paths");
+		return false;
 	}
 
 	static immutable confName = "ldc2.conf";
@@ -189,49 +228,59 @@ bool detectLDCStdlibPaths(string cwd, out string[] ret, string ldcPath = null)
 		ldcPath = searchPathFor(ldcExeAlt);
 	auto ldcDir = ldcPath.length ? dirName(ldcPath) : null;
 
-	if (tryPath(chainPath(cwd, confName), ldcDir, ret))
+	if (tryPath(chainPath(cwd, confName), ldcDir, ret)
+			|| tryConfDir(chainPath(cwd, confName), ldcDir, ret))
 		return true;
 
 	if (ldcPath.length)
 	{
-		if (tryPath(chainPath(ldcDir, confName), ldcDir, ret))
+		if (tryPath(chainPath(ldcDir, confName), ldcDir, ret)
+				|| tryConfDir(chainPath(ldcDir, confName), ldcDir, ret))
 			return true;
 	}
 
 	string home = getUserHomeDirectoryLDC();
 	if (home.length)
 	{
-		if (tryPath(chainPath(home, ".ldc", confName), ldcDir, ret))
+		if (tryPath(chainPath(home, ".ldc", confName), ldcDir, ret)
+				|| tryConfDir(chainPath(home, ".ldc", confName), ldcDir, ret))
 			return true;
 
 		version (Windows)
 		{
-			if (tryPath(chainPath(home, confName), ldcDir, ret))
+			if (tryPath(chainPath(home, confName), ldcDir, ret)
+					|| tryConfDir(chainPath(home, confName), ldcDir, ret))
 				return true;
 		}
 	}
 
 	if (ldcPath.length)
 	{
-		if (tryPath(chainPath(ldcDir.dirName, "etc", confName), ldcDir, ret))
+		if (tryPath(chainPath(ldcDir.dirName, "etc", confName), ldcDir, ret)
+				|| tryConfDir(chainPath(ldcDir.dirName, "etc", confName), ldcDir, ret))
 			return true;
 	}
 
 	version (Windows)
 	{
 		string path = readLdcPathFromRegistry();
-		if (path.length && tryPath(chainPath(path, "etc", confName), ldcDir, ret))
+		if (path.length && (tryPath(chainPath(path, "etc", confName), ldcDir, ret)
+				|| tryConfDir(chainPath(path, "etc", confName), ldcDir, ret)))
 			return true;
 	}
 	else
 	{
-		if (tryPath(chainPath("/etc", confName), ldcDir, ret))
+		if (tryPath(chainPath("/etc", confName), ldcDir, ret)
+				|| tryConfDir(chainPath("/etc", confName), ldcDir, ret))
 			return true;
-		if (tryPath(chainPath("/etc/ldc", confName), ldcDir, ret))
+		if (tryPath(chainPath("/etc/ldc", confName), ldcDir, ret)
+				|| tryConfDir(chainPath("/etc/ldc", confName), ldcDir, ret))
 			return true;
-		if (tryPath(chainPath("/usr/local/etc", confName), ldcDir, ret))
+		if (tryPath(chainPath("/usr/local/etc", confName), ldcDir, ret)
+				|| tryConfDir(chainPath("/usr/local/etc", confName), ldcDir, ret))
 			return true;
-		if (tryPath(chainPath("/usr/local/etc/ldc", confName), ldcDir, ret))
+		if (tryPath(chainPath("/usr/local/etc/ldc", confName), ldcDir, ret)
+				|| tryConfDir(chainPath("/usr/local/etc/ldc", confName), ldcDir, ret))
 			return true;
 	}
 
